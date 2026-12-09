@@ -82,6 +82,76 @@ func TestFluxStatus(t *testing.T) {
 			expected: apiv1alpha1.Pending, // FluxStatus returns Pending when not ready
 		},
 		{
+			name: "HelmRelease ready for an older generation",
+			obj: &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test",
+					Namespace:  "test-ns",
+					Generation: 2,
+				},
+				Status: helmv2.HelmReleaseStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               "Ready",
+							Status:             metav1.ConditionTrue,
+							ObservedGeneration: 1,
+						},
+					},
+				},
+			},
+			rl:       apiv1alpha1.PlatformCluster,
+			expected: apiv1alpha1.Pending,
+		},
+		{
+			name: "stalled HelmRelease",
+			obj: &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test",
+					Namespace: "test-ns",
+				},
+				Status: helmv2.HelmReleaseStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:   "Ready",
+							Status: metav1.ConditionFalse,
+						},
+						{
+							Type:   "Stalled",
+							Status: metav1.ConditionTrue,
+						},
+					},
+				},
+			},
+			rl:       apiv1alpha1.PlatformCluster,
+			expected: apiv1alpha1.Failed,
+		},
+		{
+			name: "HelmRelease stalled for an older generation",
+			obj: &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test",
+					Namespace:  "test-ns",
+					Generation: 2,
+				},
+				Status: helmv2.HelmReleaseStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:               "Ready",
+							Status:             metav1.ConditionFalse,
+							ObservedGeneration: 1,
+						},
+						{
+							Type:               "Stalled",
+							Status:             metav1.ConditionTrue,
+							ObservedGeneration: 1,
+						},
+					},
+				},
+			},
+			rl:       apiv1alpha1.PlatformCluster,
+			expected: apiv1alpha1.Pending,
+		},
+		{
 			name: "terminating HelmRelease",
 			obj: &helmv2.HelmRelease{
 				ObjectMeta: metav1.ObjectMeta{

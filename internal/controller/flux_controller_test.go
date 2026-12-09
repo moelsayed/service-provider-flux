@@ -21,11 +21,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
 	sourcev1 "github.com/fluxcd/source-controller/api/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -134,6 +136,44 @@ func TestAllResourcesReady(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := allResourcesReady(tt.resources)
 			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestReadinessResult(t *testing.T) {
+	tests := []struct {
+		name             string
+		resources        []apiv1alpha1.ManagedResource
+		wantRequeueAfter time.Duration
+		wantReason       string
+	}{
+		{
+			name:      "all ready",
+			resources: []apiv1alpha1.ManagedResource{{Phase: apiv1alpha1.Ready}, {Phase: apiv1alpha1.Ready}},
+		},
+		{
+			name:             "one pending",
+			resources:        []apiv1alpha1.ManagedResource{{Phase: apiv1alpha1.Ready}, {Phase: apiv1alpha1.Pending}},
+			wantRequeueAfter: progressCheckInterval,
+			wantReason:       "Reconciling",
+		},
+		{
+			name:       "one stalled",
+			resources:  []apiv1alpha1.ManagedResource{{Phase: apiv1alpha1.Pending}, {Phase: apiv1alpha1.Failed}},
+			wantReason: "Stalled",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obj := &apiv1alpha1.Flux{}
+			serviceprovider.StatusProgressing(obj, "Reconciling", "Reconcile in progress")
+			res := readinessResult(obj, tt.resources)
+			assert.Equal(t, tt.wantRequeueAfter, res.RequeueAfter)
+			if tt.wantReason != "" {
+				cond := apimeta.FindStatusCondition(obj.Status.Conditions, serviceprovider.ServiceProviderConditionReady)
+				require.NotNil(t, cond)
+				assert.Equal(t, tt.wantReason, cond.Reason)
+			}
 		})
 	}
 }
