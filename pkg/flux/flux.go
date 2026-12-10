@@ -16,6 +16,7 @@ package flux
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	helmv2 "github.com/fluxcd/helm-controller/api/v2"
@@ -148,7 +149,7 @@ func ManageFluxResources(p ManageFluxResourcesParams) {
 		},
 		DependsOn:      []ManagedObject{ociRepo},
 		DeletionPolicy: Delete,
-		StatusFunc:     FluxStatus,
+		StatusFunc:     HelmReleaseStatus(ociRepo),
 	})
 	p.Cluster.AddObject(helmRelease)
 }
@@ -199,4 +200,44 @@ func FluxStatus(o client.Object, rl apiv1alpha1.ResourceLocation) Status { //nol
 		Message:  "Resource is not ready",
 		Location: rl,
 	}
+}
+
+// HelmReleaseStatus returns a StatusFunc for a HelmRelease that installs the chart of the given OCIRepository.
+// The chart version is set on the OCIRepository, so a version change doesn't change the HelmRelease's
+// generation, and its Ready or Stalled condition can still belong to the previous chart. helm-controller
+// records the digest of the artifact it last attempted; until that matches the OCIRepository's current
+// artifact, the HelmRelease is pending. With no current artifact there is nothing to catch up to, so the
+// HelmRelease keeps its own status.
+func HelmReleaseStatus(source ManagedObject) StatusFunc {
+	return func(o client.Object, rl apiv1alpha1.ResourceLocation) Status {
+		status := FluxStatus(o, rl)
+		if status.Phase != apiv1alpha1.Ready && status.Phase != apiv1alpha1.Failed {
+			return status
+		}
+		hr, ok := o.(*helmv2.HelmRelease)
+		if !ok {
+			return status
+		}
+		ociRepo, ok := source.GetObject().(*sourcev1.OCIRepository)
+		if !ok || ociRepo.Status.Artifact == nil {
+			return status
+		}
+		if hr.Status.LastAttemptedRevisionDigest != artifactDigest(ociRepo.Status.Artifact.Revision) {
+			return Status{
+				Phase:    apiv1alpha1.Pending,
+				Message:  "Waiting for Flux to apply the current chart",
+				Location: rl,
+			}
+		}
+		return status
+	}
+}
+
+// artifactDigest returns the digest part of an OCIRepository artifact revision, which is either
+// "<tag>@<digest>" or "<digest>". helm-controller stores the same value as lastAttemptedRevisionDigest.
+func artifactDigest(revision string) string {
+	if _, digest, found := strings.Cut(revision, "@"); found {
+		return digest
+	}
+	return revision
 }
