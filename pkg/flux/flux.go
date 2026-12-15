@@ -227,18 +227,24 @@ func HelmReleaseStatus(source ManagedObject) StatusFunc {
 			return status
 		}
 		if !attemptedArtifact(hr.Status.LastAttemptedRevisionDigest, ociRepo.Status.Artifact.Revision) {
-			message := "Waiting for Flux to apply the current chart"
-			if ready := conditions.Get(hr, meta.ReadyCondition); ready != nil && ready.Status == metav1.ConditionFalse && ready.Message != "" {
-				message += ": " + ready.Message
-			}
 			return Status{
 				Phase:    apiv1alpha1.Pending,
-				Message:  message,
+				Message:  waitingForChartMessage(hr),
 				Location: rl,
 			}
 		}
 		return status
 	}
+}
+
+// waitingForChartMessage returns the pending message for a HelmRelease that hasn't attempted the current chart
+// yet, with Flux's own failure message appended if its Ready condition is false.
+func waitingForChartMessage(hr *helmv2.HelmRelease) string {
+	message := "Waiting for Flux to apply the current chart"
+	if ready := conditions.Get(hr, meta.ReadyCondition); ready != nil && ready.Status == metav1.ConditionFalse && ready.Message != "" {
+		message += ": " + ready.Message
+	}
+	return message
 }
 
 // attemptedArtifact reports whether a HelmRelease's lastAttemptedRevisionDigest refers to the OCIRepository
