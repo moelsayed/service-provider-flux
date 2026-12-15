@@ -187,19 +187,24 @@ func TestFluxStatus(t *testing.T) {
 	}
 }
 
-// TestSimpleStatus tests the SimpleStatus function
+// TestHelmReleaseStatus tests the HelmReleaseStatus function
 func TestHelmReleaseStatus(t *testing.T) {
 	readyConditions := []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue}}
 	stalledConditions := []metav1.Condition{
 		{Type: "Ready", Status: metav1.ConditionFalse},
 		{Type: "Stalled", Status: metav1.ConditionTrue},
 	}
+	stalledWithMessageConditions := []metav1.Condition{
+		{Type: "Ready", Status: metav1.ConditionFalse, Message: "boom"},
+		{Type: "Stalled", Status: metav1.ConditionTrue},
+	}
 	tests := []struct {
-		name         string
-		hrConditions []metav1.Condition
-		hrDigest     string
-		ociRevision  string
-		expected     apiv1alpha1.InstancePhase
+		name            string
+		hrConditions    []metav1.Condition
+		hrDigest        string
+		ociRevision     string
+		expected        apiv1alpha1.InstancePhase
+		expectedMessage string
 	}{
 		{
 			name:         "ready for the current chart",
@@ -235,6 +240,34 @@ func TestHelmReleaseStatus(t *testing.T) {
 			hrDigest:     "sha256:previous",
 			expected:     apiv1alpha1.Failed,
 		},
+		{
+			name:         "ready for the current chart with a non-semver tag",
+			hrConditions: readyConditions,
+			hrDigest:     "latest@sha256:current",
+			ociRevision:  "latest@sha256:current",
+			expected:     apiv1alpha1.Ready,
+		},
+		{
+			name:         "ready for the previous chart with a non-semver tag",
+			hrConditions: readyConditions,
+			hrDigest:     "latest@sha256:previous",
+			ociRevision:  "latest@sha256:current",
+			expected:     apiv1alpha1.Pending,
+		},
+		{
+			name:            "stalled on the previous chart keeps the Flux message",
+			hrConditions:    stalledWithMessageConditions,
+			hrDigest:        "sha256:previous",
+			ociRevision:     "2.16.0@sha256:current",
+			expected:        apiv1alpha1.Pending,
+			expectedMessage: "boom",
+		},
+		{
+			name:         "stalled before any attempt",
+			hrConditions: stalledWithMessageConditions,
+			ociRevision:  "2.16.0@sha256:current",
+			expected:     apiv1alpha1.Failed,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -249,6 +282,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 			status := statusFunc(hr, apiv1alpha1.PlatformCluster)
 			assert.Equal(t, tt.expected, status.Phase)
 			assert.Equal(t, apiv1alpha1.PlatformCluster, status.Location)
+			assert.Contains(t, status.Message, tt.expectedMessage)
 		})
 	}
 }
@@ -256,6 +290,14 @@ func TestHelmReleaseStatus(t *testing.T) {
 func TestArtifactDigest(t *testing.T) {
 	assert.Equal(t, "sha256:abc", artifactDigest("2.16.0@sha256:abc"))
 	assert.Equal(t, "sha256:abc", artifactDigest("sha256:abc"))
+}
+
+func TestAttemptedArtifact(t *testing.T) {
+	assert.True(t, attemptedArtifact("sha256:a", "3.0.0@sha256:a"))
+	assert.True(t, attemptedArtifact("latest@sha256:a", "latest@sha256:a"))
+	assert.True(t, attemptedArtifact("sha256:a", "sha256:a"))
+	assert.False(t, attemptedArtifact("sha256:b", "latest@sha256:a"))
+	assert.False(t, attemptedArtifact("sha256:b", "3.0.0@sha256:a"))
 }
 
 func TestSimpleStatus(t *testing.T) {
