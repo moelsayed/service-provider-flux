@@ -39,10 +39,11 @@ import (
 // TestFluxStatus tests the FluxStatus function
 func TestFluxStatus(t *testing.T) {
 	tests := []struct {
-		name     string
-		obj      client.Object
-		rl       apiv1alpha1.ResourceLocation
-		expected apiv1alpha1.InstancePhase
+		name        string
+		obj         client.Object
+		rl          apiv1alpha1.ResourceLocation
+		expected    apiv1alpha1.InstancePhase
+		wantWorking bool
 	}{
 		{
 			name: "ready HelmRelease",
@@ -100,8 +101,9 @@ func TestFluxStatus(t *testing.T) {
 					},
 				},
 			},
-			rl:       apiv1alpha1.PlatformCluster,
-			expected: apiv1alpha1.Pending,
+			rl:          apiv1alpha1.PlatformCluster,
+			expected:    apiv1alpha1.Pending,
+			wantWorking: true,
 		},
 		{
 			name: "stalled HelmRelease",
@@ -149,8 +151,9 @@ func TestFluxStatus(t *testing.T) {
 					},
 				},
 			},
-			rl:       apiv1alpha1.PlatformCluster,
-			expected: apiv1alpha1.Pending,
+			rl:          apiv1alpha1.PlatformCluster,
+			expected:    apiv1alpha1.Pending,
+			wantWorking: true,
 		},
 		{
 			name: "terminating HelmRelease",
@@ -173,8 +176,124 @@ func TestFluxStatus(t *testing.T) {
 					Namespace: "test-ns",
 				},
 			},
+			rl:          apiv1alpha1.PlatformCluster,
+			expected:    apiv1alpha1.Pending,
+			wantWorking: true,
+		},
+		{
+			// helm-controller's end state after a prerequisite failure: it marks Reconciling at the start of
+			// the reconcile and doesn't remove it when it fails.
+			name: "helm-controller failure keeps reconciling but is not working",
+			obj: &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test",
+					Namespace: "test-ns",
+				},
+				Status: helmv2.HelmReleaseStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:    meta.ReadyCondition,
+							Status:  metav1.ConditionFalse,
+							Reason:  "ValuesError",
+							Message: "could not resolve values",
+						},
+						{
+							Type:    meta.ReconcilingCondition,
+							Status:  metav1.ConditionTrue,
+							Reason:  meta.ProgressingReason,
+							Message: "Fulfilling prerequisites",
+						},
+					},
+				},
+			},
 			rl:       apiv1alpha1.PlatformCluster,
 			expected: apiv1alpha1.Pending,
+		},
+		{
+			// helm-controller after an install failure with retries left.
+			name: "HelmRelease install failure keeps reconciling but is not working",
+			obj: &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test",
+					Namespace: "test-ns",
+				},
+				Status: helmv2.HelmReleaseStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:    meta.ReadyCondition,
+							Status:  metav1.ConditionFalse,
+							Reason:  "InstallFailed",
+							Message: "boom",
+						},
+						{
+							Type:   meta.ReconcilingCondition,
+							Status: metav1.ConditionTrue,
+							Reason: meta.ProgressingWithRetryReason,
+						},
+					},
+				},
+			},
+			rl:       apiv1alpha1.PlatformCluster,
+			expected: apiv1alpha1.Pending,
+		},
+		{
+			// source-controller's end state after a failed fetch: Reconciling stays, reason ProgressingWithRetry.
+			name: "source-controller fetch failure keeps reconciling but is not working",
+			obj: &sourcev1.OCIRepository{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test",
+					Namespace: "test-ns",
+				},
+				Status: sourcev1.OCIRepositoryStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:    meta.ReadyCondition,
+							Status:  metav1.ConditionFalse,
+							Reason:  sourcev1.ReadOperationFailedReason,
+							Message: "tag not found",
+						},
+						{
+							Type:   sourcev1.FetchFailedCondition,
+							Status: metav1.ConditionTrue,
+							Reason: sourcev1.ReadOperationFailedReason,
+						},
+						{
+							Type:   meta.ReconcilingCondition,
+							Status: metav1.ConditionTrue,
+							Reason: meta.ProgressingWithRetryReason,
+						},
+					},
+				},
+			},
+			rl:       apiv1alpha1.PlatformCluster,
+			expected: apiv1alpha1.Pending,
+		},
+		{
+			name: "ready unknown while an action runs is working",
+			obj: &helmv2.HelmRelease{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test",
+					Namespace: "test-ns",
+				},
+				Status: helmv2.HelmReleaseStatus{
+					Conditions: []metav1.Condition{
+						{
+							Type:    meta.ReadyCondition,
+							Status:  metav1.ConditionUnknown,
+							Reason:  meta.ProgressingReason,
+							Message: "Running 'upgrade' action",
+						},
+						{
+							Type:   meta.ReconcilingCondition,
+							Status: metav1.ConditionTrue,
+							Reason: meta.ProgressingReason,
+						},
+					},
+				},
+			},
+			rl:          apiv1alpha1.PlatformCluster,
+			expected:    apiv1alpha1.Pending,
+			wantWorking: true,
 		},
 	}
 
@@ -183,6 +302,7 @@ func TestFluxStatus(t *testing.T) {
 			status := FluxStatus(tt.obj, tt.rl)
 			assert.Equal(t, tt.expected, status.Phase)
 			assert.Equal(t, tt.rl, status.Location)
+			assert.Equal(t, tt.wantWorking, status.Working)
 		})
 	}
 }
@@ -205,6 +325,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 		ociRevision     string
 		expected        apiv1alpha1.InstancePhase
 		expectedMessage string
+		wantWorking     bool
 	}{
 		{
 			name:         "ready for the current chart",
@@ -219,6 +340,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 			hrDigest:     "sha256:previous",
 			ociRevision:  "2.16.0@sha256:current",
 			expected:     apiv1alpha1.Pending,
+			wantWorking:  true,
 		},
 		{
 			name:         "stalled on the current chart",
@@ -233,6 +355,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 			hrDigest:     "sha256:previous",
 			ociRevision:  "2.16.0@sha256:current",
 			expected:     apiv1alpha1.Pending,
+			wantWorking:  true,
 		},
 		{
 			name:         "stalled without an OCIRepository artifact",
@@ -253,6 +376,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 			hrDigest:     "latest@sha256:previous",
 			ociRevision:  "latest@sha256:current",
 			expected:     apiv1alpha1.Pending,
+			wantWorking:  true,
 		},
 		{
 			name:            "stalled on the previous chart keeps the Flux message",
@@ -261,6 +385,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 			ociRevision:     "2.16.0@sha256:current",
 			expected:        apiv1alpha1.Pending,
 			expectedMessage: "boom",
+			wantWorking:     true,
 		},
 		{
 			name:         "stalled before any attempt",
@@ -283,6 +408,7 @@ func TestHelmReleaseStatus(t *testing.T) {
 			assert.Equal(t, tt.expected, status.Phase)
 			assert.Equal(t, apiv1alpha1.PlatformCluster, status.Location)
 			assert.Contains(t, status.Message, tt.expectedMessage)
+			assert.Equal(t, tt.wantWorking, status.Working)
 		})
 	}
 }
